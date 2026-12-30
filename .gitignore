@@ -7,3 +7,5 @@ build/
 dist/
 *.log
 studio-smoke.png
+dist-win/
+build-win/

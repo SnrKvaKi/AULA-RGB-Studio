@@ -2,6 +2,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sys
+from time import monotonic
 
 import pytest
 from PIL import Image
@@ -10,9 +11,16 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from core.layout import KEYS, NAMES
-from hardware.device import MockHID, Request, Worker
+from hardware.device import MockHID, Worker
 from presets.storage import Library
 from ui.studio import Studio
+
+
+def wait_until(predicate):
+    deadline = monotonic() + 2
+    while not predicate() and monotonic() < deadline:
+        QTest.qWait(20)
+    assert predicate()
 
 
 @pytest.fixture
@@ -24,7 +32,7 @@ def window(tmp_path, monkeypatch):
     win.resize(1140, 710)
     win.show()
     try:
-        QTest.qWait(260)
+        wait_until(lambda: win.status)
         assert win.status["connection"] == "Mock HID"
         yield win
     finally:
@@ -84,35 +92,38 @@ def test_pages(window, tmp_path):
     w.worker.join(1)
     assert not w.status
     w.sim_connection()
-    QTest.qWait(250)
+    wait_until(lambda: w.status)
     assert w.status
     w.apply()
-    QTest.qWait(350)
+    wait_until(lambda: "mock" in w.notice.text())
     assert "mock" in w.notice.text()
 
 
 def test_responsive(window, tmp_path):
     from threading import Event
 
-    release = Event()
+    release, started, finished = Event(), Event(), Event()
 
     class Blocked(MockHID):
         def apply(self, r):
-            release.wait(3)
+            started.set()
+            release.wait(5)
+            finished.set()
 
-    worker = Worker(Blocked, tmp_path)
-    worker.start()
+    window.worker.stop()
+    window.worker.join(1)
+    window.status = None
+    window.worker = Worker(Blocked, tmp_path)
+    window.worker.start()
     try:
-        session, _ = worker.events.get(timeout=1)[1]
-        assert worker.submit(Request(1), session)
-        ticks = []
-        QTimer.singleShot(20, lambda: ticks.append(1))
-        QTest.qWait(100)
-        assert ticks
+        wait_until(lambda: window.status)
+        window.applybtn.click()
+        assert started.wait(1)
+        QTimer.singleShot(20, window.flat.click)
+        wait_until(lambda: window.board.flat)
+        assert not finished.is_set()
     finally:
         release.set()
-        worker.stop()
-        worker.join(2)
 
 
 def test_profile_and_presets(window, monkeypatch):
@@ -151,7 +162,7 @@ def test_missing_keyboard(tmp_path, monkeypatch):
     win = Studio(Library(tmp_path / "studio.json"), False)
     try:
         win.show()
-        QTest.qWait(300)
+        wait_until(lambda: "F75 not found" in win.notice.text())
         assert not win.status and not win.applybtn.isEnabled()
         assert "F75 not found" in win.notice.text()
         win.action("fill")

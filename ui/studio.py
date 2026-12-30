@@ -544,7 +544,7 @@ class Studio(Media, Management, QMainWindow):
         if self.closing:
             if not self.worker.is_alive() and not (self.audio and self.audio.is_alive()):
                 self.timer.stop()
-                QApplication.quit()
+                QApplication.exit(0)
             return
         while not self.worker.events.empty():
             kind, data = self.worker.events.get()
