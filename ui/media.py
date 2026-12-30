@@ -4,7 +4,7 @@ from PIL import Image
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QWidget
+from PySide6.QtWidgets import QCheckBox, QColorDialog, QFileDialog, QWidget
 
 from audio.loopback import Loopback
 from core import images
@@ -103,6 +103,7 @@ class Media:
         self.adjusted = None
         self.fit()
         self.navigate(1)
+        self.schedule()
 
     def fit(self):
         self.offset = [0.0, 0.0]
@@ -144,7 +145,14 @@ class Media:
             self.flip_x.isChecked(),
             self.flip_y.isChecked(),
         )
+        previous = self.board.colors
         self.board.colors = images.sample(canvas, self.sample_mode.currentIndex())
+        if (
+            previous != self.board.colors
+            and not self.image_timer.isActive()
+            and not self.navigating
+        ):
+            self.schedule()
         self.board.overlay = ImageQt(canvas)
         self.board.opacity = 1 - cfg["opacity"] / 100
         self.board.update()
@@ -214,27 +222,102 @@ class Media:
             ],
             2,
         )
-        self.hw_apply = button(
-            t("Включить на устройстве|Apply built-in effect"),
-            lambda: self.send(Request(self.codes[self.hardware.currentIndex()])),
-            "primary",
+        self.destination = combo([t("На клавиатуре|On keyboard"), t("На экране|Screen preview")])
+        add(p, label(t("Эффекты|Effects"), "subtitle"), self.destination)
+        self.native = box(gap=14)
+        self.tint = None
+        self.tint_btn = button("", self.choose_tint)
+        self.native_note = label("", "muted", True)
+        self.hw_apply = button(t("Применить|Apply"), self.apply_native, "primary")
+        self.factory_colors = button(
+            t("Цвета клавиатуры|Built-in colors"), lambda: self.set_tint(())
         )
         add(
-            p,
-            label(t("Встроенные эффекты|Built-in effects"), "subtitle"),
+            self.native,
             self.hardware,
+            self.native_note,
+            self.tint_btn,
+            self.factory_colors,
             self.hw_apply,
-            label(t("Предпросмотр|Software preview"), "subtitle"),
-            self.fx,
         )
+        preview = box(gap=12)
+        self.preview_panel = preview
+        add(p, self.native, preview, None)
+        self.hardware.currentIndexChanged.connect(self.native_changed)
+        self.destination.currentIndexChanged.connect(self.effect_view)
+        add(preview, self.fx)
+        root = p
+        p = preview
         self.fx_colors = self.colors_row(p)
         self.fx_speed = control(p, t("Скорость|Speed"), 100, 10, 300)
         self.fx_bright = control(p, t("Яркость|Brightness"), 95)
         self.fx_intense = control(p, t("Интенсивность|Intensity"), 100)
         self.fx_size = control(p, t("Масштаб|Scale"), 100, 10, 400)
         self.reverse = QCheckBox(t("Обратное направление|Reverse direction"))
-        add(p, self.reverse, None)
-        return p
+        add(p, self.reverse, button(t("Кадр в редактор|Edit still frame"), self.freeze_frame))
+        self.native_changed()
+        return root
+
+    def freeze_frame(self):
+        self.editor.change(self.board.colors)
+        self.brightness.setValue(100)
+        self.navigate(0)
+        self.schedule()
+
+    def effect_view(self):
+        software = self.destination.currentIndex() == 1
+        self.native.setVisible(not software)
+        self.preview_panel.setVisible(software)
+        self.sync.setVisible(not software)
+        self.debounce.stop()
+        self.native_preview()
+        self.refresh()
+
+    def native_changed(self, index=None):
+        self.tint = None
+        self.native_preview()
+        if type(index) is int:
+            self.schedule()
+
+    def choose_tint(self):
+        c = QColorDialog.getColor(QColor(*(self.tint or self.board.brush)), self)
+        if c.isValid():
+            self.set_tint(c.getRgb()[:3])
+
+    def set_tint(self, color):
+        self.tint = color
+        self.native_preview()
+        self.schedule()
+
+    def native_preview(self):
+        code = self.codes[self.hardware.currentIndex()]
+        supported = code in aula.COLOR_EFFECTS
+        self.tint_btn.setVisible(supported)
+        self.factory_colors.setVisible(supported)
+        self.tint_btn.setText(
+            self.t("Выбрать цвет|Choose color")
+            if not self.tint
+            else QColor(*self.tint).name().upper()
+        )
+        self.tint_btn.setStyleSheet(
+            "background:"
+            + QColor(*self.tint).name()
+            + ";color:"
+            + ("#111" if QColor(*self.tint).lightness() > 130 else "white")
+            if self.tint
+            else ""
+        )
+        self.native_note.setText(
+            self.t("Один свой цвет или встроенные цвета.|Single custom color or built-in colors.")
+            if supported
+            else self.t("Этот режим не поддерживает выбор цвета.|This mode has no custom color.")
+        )
+        if self.page == 2 and self.destination.currentIndex() == 0:
+            self.board.colors = (self.tint,) * 80 if self.tint else BLACK
+            self.board.update()
+
+    def apply_native(self):
+        self.send(Request(self.codes[self.hardware.currentIndex()], tint=self.tint))
 
     def audio_panel(self):
         t = self.t
@@ -324,7 +407,7 @@ class Media:
                         self.stop_audio()
         if not self.isVisible() or self.isMinimized():
             return
-        if self.page == 2:
+        if self.page == 2 and self.destination.currentIndex() == 1:
             self.board.colors = animate(
                 self.fx.currentIndex(),
                 now,

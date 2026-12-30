@@ -131,6 +131,7 @@ class Management:
         self.editor.selection.clear()
         self.brightness.setValue(100)
         self.navigate(0)
+        self.schedule()
         self.library_changed()
         self.save()
 

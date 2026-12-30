@@ -123,3 +123,17 @@ def test_disconnect(tmp_path):
     finally:
         w.stop()
         w.join(2)
+
+
+def test_effect_palette():
+    with pytest.raises(ValueError):
+        Request(15, tint=(1, 2, 3))
+    backend = RealHID.__new__(RealHID)
+    backend.kb = Mock()
+    backend.kb.uuid.return_value = aula.F75_UUID
+    backend.apply(Request(2, tint=(20, 30, 40)))
+    assert backend.kb.method_calls[-3:] == [
+        call.set_effect_color(2, (20, 30, 40)),
+        call.set_effect_multicolor(2, False),
+        call.set_light_effect(2),
+    ]

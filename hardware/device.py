@@ -15,10 +15,20 @@ from presets.storage import read, write
 class Request:
     effect: int
     colors: tuple = ()
+    tint: tuple | None = None
 
     def __post_init__(self):
         if self.effect not in aula.EFFECTS:
             raise ValueError("Unknown effect")
+        if self.tint is not None:
+            if self.effect not in aula.COLOR_EFFECTS or (
+                self.tint != ()
+                and (
+                    len(self.tint) != 3
+                    or any(type(c) is not int or not 0 <= c <= 255 for c in self.tint)
+                )
+            ):
+                raise ValueError("Unsupported effect color")
         if self.colors:
             if self.effect != 277 or len(self.colors) != len(NAMES):
                 raise ValueError("Invalid frame")
@@ -77,6 +87,10 @@ class RealHID:
             self.kb.set_key_colors(dict(zip(NAMES, request.colors, strict=True)))
             self.kb.set_light_effect(277)
         else:
+            if request.tint is not None:
+                if request.tint:
+                    self.kb.set_effect_color(request.effect, request.tint)
+                self.kb.set_effect_multicolor(request.effect, not request.tint)
             self.kb.set_light_effect(request.effect)
 
     def close(self):
@@ -126,6 +140,11 @@ class Worker(Thread):
             self.pending = (request, automatic)
             self.lock.notify()
             return True
+
+    def cancel_edits(self):
+        with self.lock:
+            if self.pending and not self.pending[1]:
+                self.pending = None
 
     def cancel_auto(self):
         with self.lock:

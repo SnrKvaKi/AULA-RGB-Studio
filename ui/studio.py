@@ -5,6 +5,7 @@ from PySide6.QtCore import QPropertyAnimation, QTimer
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QGraphicsOpacityEffect,
     QInputDialog,
     QMainWindow,
@@ -58,6 +59,10 @@ class Studio(Media, Management, QMainWindow):
         self.switch = Switch()
         self.closing = False
         self.page = 0
+        self.navigating = False
+        self.debounce = QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.timeout.connect(self.flush_changes)
         self.last_tick = 0
         self.setWindowIcon(QIcon(str(ASSETS / "studio.svg")))
         self.setWindowTitle("AULA RGB Studio")
@@ -131,6 +136,8 @@ class Studio(Media, Management, QMainWindow):
         self.savebtn = button(t("Сохранить пресет|Save preset"), self.save_as, symbol="save")
         self.applybtn = button(t("Применить|Apply"), self.apply, "primary")
         self.applybtn.setMinimumWidth(122)
+        self.sync = QCheckBox(t("Автоприменение|Auto apply"))
+        self.sync.toggled.connect(self.sync_changed)
         add(
             header,
             logo,
@@ -138,6 +145,7 @@ class Studio(Media, Management, QMainWindow):
             self.connection,
             self.badge,
             None,
+            self.sync,
             self.savebtn,
             self.applybtn,
         )
@@ -257,6 +265,8 @@ class Studio(Media, Management, QMainWindow):
         self.board.update()
 
     def navigate(self, page):
+        self.debounce.stop()
+        self.navigating = True
         self.page = page
         if page != 3:
             self.stop_audio()
@@ -270,7 +280,10 @@ class Studio(Media, Management, QMainWindow):
                 )
             )
         self.savebtn.setVisible(page in (0, 1))
-        self.applybtn.setVisible(page in (0, 1))
+        self.sync.setVisible(page in (0, 1, 2))
+        self.applybtn.setVisible(page in (0, 1) and not self.sync.isChecked())
+        if page == 2:
+            self.effect_view()
         self.toolbar.setVisible(page == 0)
         self.sub.setVisible(page == 0)
         self.recent.setVisible(page == 0)
@@ -290,6 +303,7 @@ class Studio(Media, Management, QMainWindow):
             self.refresh_processes()
         self.refresh()
         self.update_status()
+        self.navigating = False
         fade = QGraphicsOpacityEffect(self.pages)
         self.pages.setGraphicsEffect(fade)
         self.anim = QPropertyAnimation(fade, b"opacity", self)
@@ -302,8 +316,9 @@ class Studio(Media, Management, QMainWindow):
     def editor_panel(self):
         t = self.t
         p = box(False, 20, 13)
+        self.sampling = False
         self.picker = Picker()
-        self.picker.changed.connect(lambda color: setattr(self.board, "brush", color))
+        self.picker.changed.connect(self.brush_changed)
         add(
             p,
             row(
@@ -421,7 +436,9 @@ class Studio(Media, Management, QMainWindow):
 
     def picked(self, color):
         if self.page == 0:
+            self.sampling = True
             self.picker.set(QColor(*color))
+            self.sampling = False
             self.action("brush")
 
     def action(self, name):
@@ -450,9 +467,43 @@ class Studio(Media, Management, QMainWindow):
             ed.history(name == "redo")
         self.refresh()
 
+    def brush_changed(self, color):
+        self.board.brush = color
+        if self.board.mode == "select" and self.editor.selection and not self.sampling:
+            self.action("paint")
+
+    def sync_changed(self, on):
+        if not on and self.worker and self.sync.isEnabled():
+            self.worker.cancel_edits()
+        self.debounce.stop()
+        self.applybtn.setVisible(not on and self.page in (0, 1))
+        self.hw_apply.setVisible(not on)
+        if on:
+            self.schedule()
+
+    def schedule(self):
+        if self.sync.isChecked() and self.status and not self.navigating and self.page in (0, 1, 2):
+            if self.page == 2 and self.destination.currentIndex():
+                return
+            self.debounce.start(1200)
+
+    def flush_changes(self):
+        if self.closing or not self.status or not self.sync.isChecked():
+            return
+        if QApplication.mouseButtons() or QApplication.activeModalWidget():
+            self.debounce.start(500)
+            return
+        if self.page == 2 and not self.destination.currentIndex():
+            self.apply_native()
+        elif self.page == 0 or (self.page == 1 and self.image is not None):
+            self.apply()
+
     def refresh(self):
         if self.page == 0:
+            previous = self.board.colors
             self.board.colors = scale(self.editor.colors, self.brightness.value())
+            if previous != self.board.colors:
+                self.schedule()
             self.sub.setText(
                 "/   "
                 + self.current[:20]
@@ -463,6 +514,12 @@ class Studio(Media, Management, QMainWindow):
             self.caption.setText(
                 self.t(
                     "Ctrl + клик для выбора нескольких клавиш  ·  ПКМ для пипетки|Ctrl + click for multiple keys  ·  Right click to sample"
+                )
+            )
+        elif self.page == 2 and not self.destination.currentIndex():
+            self.caption.setText(
+                self.t(
+                    "Схема цвета. Анимацию воспроизводит сама клавиатура.|Color sample. The keyboard runs the animation."
                 )
             )
         elif self.page == 1:
@@ -510,6 +567,15 @@ class Studio(Media, Management, QMainWindow):
         )
         self.applybtn.setEnabled(online and (self.page == 0 or self.image is not None))
         self.hw_apply.setEnabled(online)
+        allowed = online and (self.demo or info.get("connection") == "USB")
+        if not allowed:
+            self.sync.setChecked(False)
+        self.sync.setEnabled(allowed)
+        self.sync.setToolTip(
+            t(
+                "USB и демо. Запись после паузы 1,2 с может прервать ввод.|USB and demo. Writes after 1.2 s idle may interrupt typing."
+            )
+        )
         self.simulate.setEnabled(self.demo)
         self.simulate.setText(
             t("Отключить макет|Disconnect mock") if online else t("Подключить макет|Connect mock")
@@ -529,6 +595,7 @@ class Studio(Media, Management, QMainWindow):
                 )
             )
             if not consent:
+                self.sync.setChecked(False)
                 return
         if self.worker.submit(req, session, consent, automatic):
             self.notice.setText(self.t("В очереди…|Queued…"))

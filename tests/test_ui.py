@@ -174,3 +174,30 @@ def test_missing_keyboard(tmp_path, monkeypatch):
         win.hide()
         win.deleteLater()
         app.processEvents()
+
+
+def test_auto_color_and_effects(window, monkeypatch):
+    w = window
+    sent = []
+    monkeypatch.setattr(w, "send", sent.append)
+    w.sync.setChecked(True)
+    w.editor.selection = {0, 1}
+    from PySide6.QtGui import QColor
+
+    w.picker.set(QColor("#ffee00"))
+    w.picker.set(QColor("#4466ff"))
+    assert w.board.colors[0] == (68, 102, 255)
+    wait_until(lambda: sent)
+    assert len(sent) == 1 and sent[0].colors == w.board.colors
+    w.navigate(2)
+    w.hardware.setCurrentIndex(w.codes.index(15))
+    assert w.tint_btn.isHidden()
+    w.hardware.setCurrentIndex(w.codes.index(2))
+    w.set_tint((1, 2, 3))
+    wait_until(lambda: len(sent) == 2)
+    assert sent[-1].effect == 2 and sent[-1].tint == (1, 2, 3)
+    w.destination.setCurrentIndex(1)
+    w.media_tick(1)
+    assert not w.debounce.isActive()
+    w.sync.setChecked(False)
+    assert w.native.isHidden()
