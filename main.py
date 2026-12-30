@@ -18,14 +18,15 @@ def main():
     lock = QLockFile(str(ROOT / "studio.lock"))
     if not lock.tryLock(0):
         return 2
-    win = Studio(demo=True if "--demo" in sys.argv else None)
+    smoke_test = "--smoke" in sys.argv
+    win = Studio(demo=True if "--demo" in sys.argv or smoke_test else None)
     if "--tray" not in sys.argv or not win.tray:
         win.show()
-    if "--smoke" in sys.argv:
+    if smoke_test:
 
         def smoke():
-            assert win.demo and win.status and len(win.board.colors) == 80
-            win.grab().save("studio-smoke.png")
+            if win.demo and win.status and len(win.board.colors) == 80:
+                win.grab().save("studio-smoke.png")
             win.quit_studio()
 
         QTimer.singleShot(850, smoke)

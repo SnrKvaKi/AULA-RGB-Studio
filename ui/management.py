@@ -122,6 +122,7 @@ class Management:
             w.addItems(list(self.lib.items))
             w.setCurrentText(value)
             w.blockSignals(False)
+        self.cfg["default"] = self.default.currentText()
         self.refresh_rules()
 
     def load_preset(self, name):
@@ -255,6 +256,7 @@ class Management:
         self.priority.setRange(0, 100)
         self.rules_view = QListWidget()
         self.rules_view.setSpacing(5)
+        self.rules_view.itemDoubleClicked.connect(self.edit_rule)
         self.sim_exe = QLineEdit("javaw.exe")
         self.profile_result = label("", "muted")
         add(
@@ -308,9 +310,21 @@ class Management:
         exe = self.process.currentText().strip()
         if not exe.lower().endswith(".exe"):
             return self.warn(self.t("Укажите файл EXE|Specify an EXE file"))
-        self.rules.append([exe, self.rule_preset.currentText(), self.priority.value()])
+        rule = [exe, self.rule_preset.currentText(), self.priority.value()]
+        for index, (program, preset, _) in enumerate(self.rules):
+            if (program.casefold(), preset) == (exe.casefold(), rule[1]):
+                self.rules[index] = rule
+                break
+        else:
+            self.rules.append(rule)
         self.refresh_rules()
         self.save()
+
+    def edit_rule(self, item):
+        exe, preset, priority = self.rules[self.rules_view.row(item)]
+        self.process.setEditText(exe)
+        self.rule_preset.setCurrentText(preset)
+        self.priority.setValue(priority)
 
     def remove_rule(self):
         index = self.rules_view.currentRow()
@@ -337,7 +351,7 @@ class Management:
         exe = self.sim_exe.text() if self.demo else windows.active()
         name = self.switch.poll(exe, self.rules, self.default.currentText(), self.delay.value())
         if name in self.lib.items:
-            self.profile_result.setText(f"{exe}   →   {name}")
+            self.profile_result.setText(f"{exe[-65:]}   →   {name}")
             self.send(Request(277, self.lib.items[name]), True)
 
     def settings_page(self):

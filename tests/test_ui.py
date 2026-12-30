@@ -113,3 +113,53 @@ def test_responsive(window, tmp_path):
         release.set()
         worker.stop()
         worker.join(2)
+
+
+def test_profile_and_presets(window, monkeypatch):
+    w = window
+    w.navigate(4)
+    w.process.setEditText("javaw.exe")
+    w.rule_preset.setCurrentText("Minecraft")
+    w.priority.setValue(25)
+    w.add_rule()
+    w.priority.setValue(70)
+    w.add_rule()
+    assert w.rules == [["javaw.exe", "Minecraft", 70]]
+    w.auto.setChecked(True)
+    w.poll_profile()
+    w.switch.since -= 10
+    w.poll_profile()
+    assert w.profile_result.text().endswith("Minecraft")
+    w.auto.setChecked(False)
+    w.navigate(5)
+    w.search.setText("Minecraft")
+    w.manage("fav")
+    monkeypatch.setattr(w, "ask_name", lambda *_: "Craft")
+    w.manage("rename")
+    assert w.rules[0][1] == "Craft" and "Craft" in w.favorites
+    assert Library(w.lib.path).settings["rules"] == w.rules
+
+
+def test_missing_keyboard(tmp_path, monkeypatch):
+    import open_aula_f75_api as aula
+
+    def missing():
+        raise aula.AulaError("F75 not found")
+
+    monkeypatch.setattr(aula, "connect", missing)
+    app = QApplication.instance() or QApplication([])
+    win = Studio(Library(tmp_path / "studio.json"), False)
+    try:
+        win.show()
+        QTest.qWait(300)
+        assert not win.status and not win.applybtn.isEnabled()
+        assert "F75 not found" in win.notice.text()
+        win.action("fill")
+        assert len(set(win.editor.colors)) == 1
+    finally:
+        win.timer.stop()
+        win.quit_studio()
+        win.worker.join(1)
+        win.hide()
+        win.deleteLater()
+        app.processEvents()

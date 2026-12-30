@@ -55,7 +55,8 @@ def test_json(tmp_path):
     library = Library(path)
     assert library.warning
     library.save()
-    assert path.read_text() == "{"
+    assert next(tmp_path.glob("file.invalid-*.json")).read_text() == "{"
+    assert not Library(path).warning
 
 
 @pytest.mark.parametrize("fmt", ["PNG", "JPEG", "BMP", "WEBP"])
@@ -119,3 +120,14 @@ def test_previews():
     for mode in range(6):
         assert visualize(mode, np.zeros(30), palette) == BLACK
         assert visualize(mode, np.ones(30), palette) != BLACK
+
+
+@pytest.mark.parametrize(
+    "bad", [{"palette": ["xyz"]}, {"delay": None}, {"rules": [None]}, {"auto": 1}]
+)
+def test_bad_settings(tmp_path, bad):
+    path = tmp_path / "studio.json"
+    lib = Library(path)
+    lib.settings = bad
+    lib.save()
+    assert Library(path).warning

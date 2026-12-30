@@ -2,8 +2,10 @@
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
+from time import time_ns
 
 from core.layout import BLACK, NAMES, gradient
 
@@ -92,6 +94,49 @@ def parse(data):
     return data["name"], tuple(tuple(keys[k]) for k in NAMES)
 
 
+def validate_settings(cfg):
+    """Reject invalid local state before binding it to Qt or enabling automation."""
+    if not isinstance(cfg, dict):
+        raise ValueError("settings")
+
+    def color(s):
+        return isinstance(s, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", s)
+
+    for k in ("flat", "demo", "auto", "startup", "to_tray"):
+        if k in cfg and type(cfg[k]) is not bool:
+            raise ValueError(k)
+    for k in ("last", "default", "lang"):
+        if k in cfg and not valid_name(cfg[k]):
+            raise ValueError(k)
+    for k in ("recent", "favorites"):
+        values = cfg.get(k, [])
+        if not isinstance(values, list) or not all(map(valid_name, values)):
+            raise ValueError(k)
+    if not color(cfg.get("accent", "#88dbb2")):
+        raise ValueError("accent")
+    delay = cfg.get("delay", 4)
+    if type(delay) is not int or not 2 <= delay <= 120:
+        raise ValueError("delay")
+    palettes = cfg.get("palettes", {})
+    if not isinstance(palettes, dict) or not all(map(valid_name, palettes)):
+        raise ValueError("palettes")
+    for values in [cfg.get("palette", DEFAULT_PALETTE), *palettes.values()]:
+        if not isinstance(values, list) or not 4 <= len(values) <= 7 or not all(map(color, values)):
+            raise ValueError("palette")
+    rules = cfg.get("rules", [])
+    if not isinstance(rules, list):
+        raise ValueError("rules")
+    for exe, preset, priority in rules:
+        if (
+            not isinstance(exe, str)
+            or not exe.lower().endswith(".exe")
+            or not valid_name(preset)
+            or type(priority) is not int
+            or not 0 <= priority <= 100
+        ):
+            raise ValueError("profile")
+
+
 class Library:
     def __init__(self, path=ROOT / "studio.json"):
         self.path = path
@@ -103,14 +148,18 @@ class Library:
                 data = read(path, 16 * 1024**2)
                 items = dict(parse(entry) for entry in data["presets"])
                 settings = data["settings"]
-                if not items or not isinstance(settings, dict):
+                validate_settings(settings)
+                if not items:
                     raise ValueError("Invalid settings")
                 self.items = items
                 self.settings = settings
             except (KeyError, ValueError, TypeError, RecursionError, OSError) as exc:
                 # Preserve the damaged original even if the user saves new presets.
                 self.warning = str(exc)
-                self.path = path.with_name("studio-recovered.json")
+                try:
+                    path.rename(path.with_name(f"{path.stem}.invalid-{time_ns()}.json"))
+                except OSError:
+                    self.path = path.with_name(f"{path.stem}-recovered.json")
 
     def save(self):
         write(

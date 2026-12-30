@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QGraphicsOpacityEffect,
+    QInputDialog,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -313,6 +314,7 @@ class Studio(Media, Management, QMainWindow):
             self.picker,
         )
         self.brightness = control(p, t("Яркость|Brightness"), 100, action=lambda _: self.refresh())
+        self.named = self.cfg.setdefault("palettes", {})
         self.swatches = row(gap=5)
         self.render_palette()
         self.gradient_axis = combo(
@@ -330,7 +332,9 @@ class Studio(Media, Management, QMainWindow):
             row(
                 label(t("Моя палитра|My palette"), "subtitle"),
                 None,
-                tool("plus", t("Добавить текущий цвет|Add current color"), self.add_color),
+                tool("save", t("Сохранить палитру|Save palette"), self.save_palette, 32),
+                tool("lib", t("Загрузить палитру|Load palette"), self.load_palette, 32),
+                tool("plus", t("Добавить текущий цвет|Add current color"), self.add_color, 32),
             ),
             self.swatches,
             row(label(t("Градиент|Gradient")), None),
@@ -355,6 +359,40 @@ class Studio(Media, Management, QMainWindow):
             ),
         )
         return p
+
+    def save_palette(self):
+        title = self.t("Сохранить палитру|Save palette")
+        name, ok = QInputDialog.getText(self, title, self.t("Имя|Name"))
+        name = name.strip()
+        if not ok:
+            return
+        if not name or len(name) > 64 or not name.isprintable():
+            self.warn(self.t("Укажите от 1 до 64 символов.|Enter 1 to 64 characters."))
+            return
+        if name in self.named and not self.confirm(self.t("Заменить палитру?|Replace palette?")):
+            return
+        self.named[name] = self.palette.copy()
+        self.save()
+
+    def load_palette(self):
+        menu = QMenu(self)
+        menu.addAction(self.t("Стандартная|Default"), lambda: self.use_palette(DEFAULT_PALETTE))
+        for name, colors in self.named.items():
+            menu.addAction(name, lambda checked=False, c=colors: self.use_palette(c))
+        from PySide6.QtGui import QCursor
+
+        menu.exec(QCursor.pos())
+        menu.deleteLater()
+
+    def use_palette(self, colors):
+        self.palette[:] = colors
+        self.render_palette()
+        self.picker.set(QColor(colors[0]))
+        for buttons in (self.audio_colors, self.fx_colors):
+            for b, c in zip(buttons, colors):
+                b.value = c
+                b.setStyleSheet("background:" + c)
+        self.save()
 
     def render_palette(self):
         layout = self.swatches.layout()
@@ -496,6 +534,8 @@ class Studio(Media, Management, QMainWindow):
             self.notice.setText(self.t("В очереди…|Queued…"))
 
     def apply(self):
+        if self.page == 1:
+            self.render_image()
         if self.page in (0, 1):
             self.send(Request(277, self.board.colors))
 
@@ -518,6 +558,8 @@ class Studio(Media, Management, QMainWindow):
                     else t("Для записи нажмите «Применить».|Click Apply to write.")
                 )
                 self.switch = Switch()
+                if not self.demo and self.status["connection"] == "Bluetooth":
+                    self.auto.setChecked(False)
             elif kind == "status":
                 self.status = data
             elif kind == "offline":
@@ -556,6 +598,7 @@ class Studio(Media, Management, QMainWindow):
             return
         event.ignore()
         if self.tray and self.cfg.get("to_tray", True):
+            self.stop_audio()
             self.hide()
         else:
             self.quit_studio()
