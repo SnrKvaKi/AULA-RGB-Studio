@@ -131,3 +131,17 @@ def test_bad_settings(tmp_path, bad):
     lib.settings = bad
     lib.save()
     assert Library(path).warning
+
+
+def test_cs_background_migration(tmp_path):
+    path = tmp_path / "studio.json"
+    lib = Library(path)
+    name = "Counter-Strike"
+    colors = lib.items[name]
+    assert colors.count((0, 0, 0)) == 70
+    lib.items[name] = tuple((19, 26, 38) if c == (0, 0, 0) else c for c in colors)
+    lib.save()
+    assert Library(path).items[name] == colors
+    lib.items[name] = BLACK
+    lib.save()
+    assert Library(path).items[name] == BLACK

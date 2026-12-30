@@ -36,8 +36,7 @@ def builtins():
         ("Counter-Strike", (255, 148, 34)),
     ]:
         result[name] = tuple(
-            color if k in "W A S D SPACE LSHIFT LCTRL E R Q".split() else (19, 26, 38)
-            for k in NAMES
+            color if k in "W A S D SPACE LSHIFT LCTRL E R Q".split() else (0, 0, 0) for k in NAMES
         )
     result["Discord"] = ((100, 73, 230),) * 80
     return result
@@ -102,7 +101,7 @@ def validate_settings(cfg):
     def color(s):
         return isinstance(s, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", s)
 
-    for k in ("flat", "demo", "auto", "startup", "to_tray"):
+    for k in ("flat", "live_usb", "demo", "auto", "startup", "to_tray"):
         if k in cfg and type(cfg[k]) is not bool:
             raise ValueError(k)
     for k in ("last", "default", "lang"):
@@ -151,6 +150,12 @@ class Library:
                 validate_settings(settings)
                 if not items:
                     raise ValueError("Invalid settings")
+                # Upgrade only untouched factory gaming maps from the first Studio release.
+                for name in ("Minecraft", "Counter-Strike"):
+                    corrected = self.items[name]
+                    old = tuple((19, 26, 38) if c == (0, 0, 0) else c for c in corrected)
+                    if items.get(name) == old:
+                        items[name] = corrected
                 self.items = items
                 self.settings = settings
             except (KeyError, ValueError, TypeError, RecursionError, OSError) as exc:

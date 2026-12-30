@@ -201,3 +201,15 @@ def test_auto_color_and_effects(window, monkeypatch):
     assert not w.debounce.isActive()
     w.sync.setChecked(False)
     assert w.native.isHidden()
+
+
+def test_instant_after_edit_only(window, monkeypatch):
+    w = window
+    assert w.sync.isChecked() and not w.debounce.isActive()
+    sent = []
+    monkeypatch.setattr(w, "send", sent.append)
+    w.editor.selection = {0, 1}
+    w.action("isolate")
+    wait_until(lambda: sent)
+    assert sent[0].colors[2:] == ((0, 0, 0),) * 78
+    assert w.debounce.interval() == 100

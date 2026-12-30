@@ -362,6 +362,7 @@ class Studio(Media, Management, QMainWindow):
                     lambda: self.action("gradient"),
                 ),
             ),
+            button(t("Погасить остальные|Turn off other keys"), lambda: self.action("isolate")),
             None,
             button(
                 t("Окрасить выделение|Paint selection"),
@@ -451,6 +452,15 @@ class Studio(Media, Management, QMainWindow):
             ed.paint(range(80), [self.board.brush])
         elif name == "gradient":
             ed.gradient([self.board.brush, rgb(self.end)], self.gradient_axis.currentIndex())
+        elif name == "isolate":
+            if ed.selection:
+                ed.paint(set(range(80)) - ed.selection, [(0, 0, 0)])
+            else:
+                self.notice.setText(
+                    self.t(
+                        "Сначала выделите клавиши, которые хотите оставить.|Select the keys to keep first."
+                    )
+                )
         elif name == "clear":
             ed.paint(ed.selection, [(0, 0, 0)])
         elif name == "paint":
@@ -473,6 +483,9 @@ class Studio(Media, Management, QMainWindow):
             self.action("paint")
 
     def sync_changed(self, on):
+        if self.status and self.status["connection"] == "USB":
+            self.cfg["live_usb"] = on
+            self.save()
         if not on and self.worker and self.sync.isEnabled():
             self.worker.cancel_edits()
         self.debounce.stop()
@@ -485,13 +498,13 @@ class Studio(Media, Management, QMainWindow):
         if self.sync.isChecked() and self.status and not self.navigating and self.page in (0, 1, 2):
             if self.page == 2 and self.destination.currentIndex():
                 return
-            self.debounce.start(1200)
+            self.debounce.start(100)
 
     def flush_changes(self):
         if self.closing or not self.status or not self.sync.isChecked():
             return
         if QApplication.mouseButtons() or QApplication.activeModalWidget():
-            self.debounce.start(500)
+            self.debounce.start(50)
             return
         if self.page == 2 and not self.destination.currentIndex():
             self.apply_native()
@@ -542,7 +555,7 @@ class Studio(Media, Management, QMainWindow):
         self.worker = Worker(
             MockHID if self.demo else RealHID,
             ROOT / "backups",
-            0.25 if self.demo else 4,
+            0.15 if self.demo else 1.3,
         )
         self.worker.start()
         self.update_status()
@@ -568,12 +581,19 @@ class Studio(Media, Management, QMainWindow):
         self.applybtn.setEnabled(online and (self.page == 0 or self.image is not None))
         self.hw_apply.setEnabled(online)
         allowed = online and (self.demo or info.get("connection") == "USB")
-        if not allowed:
-            self.sync.setChecked(False)
+        if not allowed or not self.sync.isEnabled():
+            # Restore the preference without applying a stale canvas on connection.
+            live = allowed and (self.demo or self.cfg.get("live_usb", True))
+            self.sync.blockSignals(True)
+            self.sync.setChecked(live)
+            self.sync.blockSignals(False)
+            self.debounce.stop()
+            self.applybtn.setVisible(not live and self.page in (0, 1))
+            self.hw_apply.setVisible(not live)
         self.sync.setEnabled(allowed)
         self.sync.setToolTip(
             t(
-                "USB и демо. Запись после паузы 1,2 с может прервать ввод.|USB and demo. Writes after 1.2 s idle may interrupt typing."
+                "USB и демо. Запись после отпускания кнопки мыши может прервать ввод.|USB and demo. Writes on mouse release may interrupt typing."
             )
         )
         self.simulate.setEnabled(self.demo)
@@ -586,7 +606,7 @@ class Studio(Media, Management, QMainWindow):
             return
         session = self.session
         consent = False
-        if not self.worker.authorized:
+        if not self.worker.authorized and not self.worker.consent:
             if automatic:
                 return
             consent = self.confirm(
@@ -597,6 +617,8 @@ class Studio(Media, Management, QMainWindow):
             if not consent:
                 self.sync.setChecked(False)
                 return
+        if not automatic:
+            self.debounce.stop()
         if self.worker.submit(req, session, consent, automatic):
             self.notice.setText(self.t("В очереди…|Queued…"))
 
@@ -622,11 +644,16 @@ class Studio(Media, Management, QMainWindow):
                         "Деморежим. Изменения остаются на компьютере.|Demo mode. Changes stay on this computer."
                     )
                     if self.demo
-                    else t("Для записи нажмите «Применить».|Click Apply to write.")
+                    else t("Готово к настройке подсветки.|Ready to edit lighting.")
                 )
                 self.switch = Switch()
                 if not self.demo and self.status["connection"] == "Bluetooth":
                     self.auto.setChecked(False)
+            elif kind == "failed":
+                self.notice.setText(
+                    t("USB на связи. Запись не подтверждена. |USB online. Write not confirmed. ")
+                    + data[:80]
+                )
             elif kind == "status":
                 self.status = data
             elif kind == "offline":

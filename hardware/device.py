@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from queue import SimpleQueue
 from threading import Condition, Thread
-from time import monotonic, time_ns
+from time import monotonic, sleep, time_ns
 
 import open_aula_f75_api as aula
 
@@ -53,11 +53,47 @@ class RealHID:
             raise
 
     def check(self):
-        if self.kb.uuid(2) != aula.F75_UUID:
+        model = self.kb.uuid(2)
+        if model is None and self.kb.name == "USB":
+            sleep(0.4)
+            model = self.kb.uuid(2)
+        if model != aula.F75_UUID:
             raise aula.AulaError("F75 UUID mismatch / timeout")
 
     def info(self):
-        return self.kb.info()
+        return self.read_retry(self.kb.info)
+
+    def read_retry(self, read):
+        # A USB feature report can be temporarily unavailable during firmware refresh.
+        for delay in (0.18, 0.4, 0.7):
+            try:
+                return read()
+            except (aula.AulaError, OSError):
+                if self.kb.name != "USB":
+                    raise
+                sleep(delay)
+        return read()
+
+    def usb_frame(self, colors):
+        try:
+            self.kb.set_key_colors(colors)
+        except (aula.AulaError, OSError):
+            # A missing acknowledgement is not proof of failure. Never replay a write.
+            sleep(1)
+            self.check()
+            if self.read_retry(self.kb.get_key_colors) != colors:
+                raise
+        if self.read_retry(self.kb.info)["light_effect"] != 277:
+            sleep(1)
+            self.check()
+            try:
+                self.kb.set_light_effect(277)
+            except (aula.AulaError, OSError):
+                sleep(1)
+                if self.info()["light_effect"] != 277:
+                    raise
+        if self.info()["light_effect"] != 277 or self.read_retry(self.kb.get_key_colors) != colors:
+            raise aula.AulaError("F75 RGB read-back mismatch")
 
     def backup(self, directory):
         self.check()
@@ -84,7 +120,10 @@ class RealHID:
     def apply(self, request):
         self.check()
         if request.colors:
-            self.kb.set_key_colors(dict(zip(NAMES, request.colors, strict=True)))
+            colors = dict(zip(NAMES, request.colors, strict=True))
+            if self.kb.name == "USB":
+                return self.usb_frame(colors)
+            self.kb.set_key_colors(colors)
             self.kb.set_light_effect(277)
         else:
             if request.tint is not None:
@@ -130,13 +169,15 @@ class Worker(Thread):
         self.pending = None
         self.connected = self.authorized = self.stopping = False
         self.session = 0
+        self.consent = False
 
     def submit(self, request, session, consent=False, automatic=False):
         with self.lock:
             if self.stopping or not self.connected or self.session != session:
                 return False
-            if not (self.authorized or consent):
+            if not (self.authorized or consent or self.consent):
                 return False
+            self.consent |= consent
             self.pending = (request, automatic)
             self.lock.notify()
             return True
@@ -173,7 +214,7 @@ class Worker(Thread):
                 self.events.put(("offline", str(exc)))
             finally:
                 with self.lock:
-                    self.connected = self.authorized = False
+                    self.consent = self.connected = self.authorized = False
                     self.pending = None
                 if device:
                     try:
@@ -225,7 +266,23 @@ class Worker(Thread):
             if self.stopping:
                 return
             self.events.put(("writing", None))
-            device.apply(request)
+            usb = status["connection"] == "USB"
+            delay = self.interval if usb or device.demo else max(4, self.interval)
+            try:
+                device.apply(request)
+            except (aula.AulaError, OSError) as exc:
+                if not usb:
+                    raise
+                # Distinguish a failed write from loss of the validated handle.
+                sleep(1)
+                device.check()
+                status = device.info()
+                last = None
+                next_write = monotonic() + delay
+                next_poll = monotonic() + self.poll
+                self.events.put(("failed", str(exc)))
+                continue
             last = request
-            next_write = monotonic() + self.interval
+            next_write = monotonic() + delay
+            next_poll = monotonic() + self.poll
             self.events.put(("simulated" if device.demo else "applied", request.effect))
