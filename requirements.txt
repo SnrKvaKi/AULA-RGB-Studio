@@ -1,0 +1,8 @@
+PySide6-Essentials==6.9.3
+Pillow==12.2.0
+numpy==2.3.5
+hidapi==0.14.0.post4
+open-aula-f75-api @ git+https://github.com/VoidElle/open-aula-f75-api.git@8fa585ae11e05444c7da6c0ac501ac1dff05b0fa
+PyAudioWPatch==0.2.12.8 ; sys_platform == "win32"
+psutil==7.1.3
+PyInstaller==6.17.0
